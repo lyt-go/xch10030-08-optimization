@@ -45,6 +45,30 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def edit_many(self, *modules):
+        """跨模块事务：一次 BEGIN IMMEDIATE 内同时提交多个模块的记录，
+
+        归还交接凭据需要联动凭据、外借档案、藏品档案三处写入，
+        任一处校验失败则整体不提交，避免归属只改一半。
+        """
+        names = tuple(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshot = {name: self.read(db, name) for name in names}
+            token = self.active.set((db, names, snapshot))
+            try:
+                yield snapshot
+                db.executemany(
+                    "UPDATE modules SET records=? WHERE name=?",
+                    (
+                        (json.dumps(rows, ensure_ascii=False), name)
+                        for name, rows in snapshot.items()
+                    ),
+                )
+            finally:
+                self.active.reset(token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
@@ -58,8 +82,13 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, current, payload = active
+            if isinstance(current, tuple):  # edit_many 跨模块事务
+                if module in payload:
+                    return payload[module]
+            elif module == current:  # edit 单模块事务
+                return payload
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

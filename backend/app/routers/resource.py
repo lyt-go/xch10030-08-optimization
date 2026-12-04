@@ -12,6 +12,8 @@ from fastapi.responses import StreamingResponse
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
 from app.services import cross_module as cross
+from app.services.loan_out import LoanFlowError
+from app.services.return_handover import ReturnFlowError
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -90,7 +92,10 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    try:
+        entry, missing = service.create_entry(payload.values)
+    except (LoanFlowError, ReturnFlowError) as exc:
+        return ActionResult(ok=False, message=str(exc))
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
@@ -99,7 +104,11 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    try:
+        # 归还交接凭据的「移交经办人」从 remark 读取具体经办人姓名，其余模块忽略 remark
+        entry, message = service.run_action(entry_id, payload.action.strip(), payload.remark)
+    except (LoanFlowError, ReturnFlowError) as exc:
+        return ActionResult(ok=False, message=str(exc))
     return ActionResult(ok=entry is not None, message=message, entry=entry)
 
 
@@ -152,3 +161,9 @@ def system_health() -> dict[str, Any]:
 def cross_snapshot() -> dict[str, Any]:
     """全局跨模块数据快照，供前端仪表板使用"""
     return cross.cross_snapshot()
+
+
+@cross_router.get("/return-trace")
+def return_trace(keyword: str | None = Query(default=None)) -> dict[str, Any]:
+    """归还交接链路：按归还号/借展档案/藏品编号调阅馆外交还与库房收件两份凭据及原签章"""
+    return cross.return_handover_trace(keyword)

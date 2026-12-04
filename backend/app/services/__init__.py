@@ -12,6 +12,7 @@ from app.services.env_monitor import EnvMonitorService
 from app.services.pest_control import PestControlService
 from app.services.exhibit_plan import ExhibitPlanService
 from app.services.loan_out import LoanOutService
+from app.services.return_handover import ReturnHandoverService
 from app.services.transport_record import TransportRecordService
 from app.services.insurance_policy import InsurancePolicyService
 from app.services.digitize_project import DigitizeProjectService
@@ -32,6 +33,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "pest_control": PestControlService(),
     "exhibit_plan": ExhibitPlanService(),
     "loan_out": LoanOutService(),
+    "return_handover": ReturnHandoverService(),
     "transport_record": TransportRecordService(),
     "insurance_policy": InsurancePolicyService(),
     "digitize_project": DigitizeProjectService(),

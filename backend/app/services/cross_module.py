@@ -440,8 +440,116 @@ def system_health_panel() -> dict[str, Any]:
     return panel
 
 
-# ── 统计数据队列（各模块可读取其他模块的业务对象）─────────────────
+# ── 归还交接链路（馆外交还签章 / 库房收件回执 → 藏品责任接续）──────
 
+
+def return_handover_trace(keyword: str | None = None) -> dict[str, Any]:
+    """按归还号、借展档案 id 或藏品编号查询一笔外借的完整归还凭据链。
+
+    两份回执同时给出「录入序号」和「实际签收时点」，
+    到达顺序与现场顺序冲突时以实际签收时点重建时序，保证乱序录入查询结果一致。
+    """
+    handovers = _rows("return_handover")
+    loans = _rows("loan_out")
+    artifacts = _rows("artifact_register")
+
+    receipts = handovers
+    if keyword:
+        key = keyword.strip()
+        receipts = [
+            row for row in handovers
+            if key in str(row.get("归还号", ""))
+            or key == str(row.get("外借档案", ""))
+            or key in str(row.get("藏品编号", ""))
+            or key in str(row.get("签章编号", ""))
+        ]
+
+    loan_ids = sorted({int(row.get("外借档案", 0)) for row in receipts})
+    traces: list[dict[str, Any]] = []
+    for loan_id in loan_ids:
+        loan = next((row for row in loans if row.get("id") == loan_id), None)
+        if loan is None:
+            continue
+        artifact = next(
+            (row for row in artifacts
+             if str(row.get("藏品编号")) == str(loan.get("藏品编号"))),
+            None,
+        )
+        loan_receipts = [
+            row for row in handovers if int(row.get("外借档案", 0)) == loan_id
+        ]
+        # 录入顺序（申报到达先后）与现场签收顺序分别保留
+        entry_order = sorted(loan_receipts, key=lambda row: int(row.get("录入序号", 0)))
+        event_order = sorted(
+            loan_receipts, key=lambda row: str(row.get("实际签收时点", ""))
+        )
+        external = next((row for row in loan_receipts if row.get("凭据类型") == "馆外交还"), None)
+        warehouse = next((row for row in loan_receipts if row.get("凭据类型") == "库房收件"), None)
+        traces.append({
+            "loan": {
+                "id": loan_id,
+                "藏品编号": loan.get("藏品编号"),
+                "借用单位": loan.get("借用单位"),
+                "借展项目": loan.get("借展项目"),
+                "status": loan.get("status"),
+                "归还状态": loan.get("归还状态"),
+                "归还号": loan.get("归还号"),
+                "凭据时序": loan.get("凭据时序"),
+                "到达冲突": loan.get("到达冲突"),
+            },
+            "artifact": None if artifact is None else {
+                "藏品编号": artifact.get("藏品编号"),
+                "藏品名称": artifact.get("藏品名称"),
+                "status": artifact.get("status"),
+                "当前责任人": artifact.get("当前责任人"),
+                "再借资格": artifact.get("再借资格"),
+                "责任凭据": artifact.get("责任凭据"),
+            },
+            "receipts": [
+                {
+                    "id": row.get("id"),
+                    "归还号": row.get("归还号"),
+                    "凭据类型": row.get("凭据类型"),
+                    "实际签收人": row.get("实际签收人"),
+                    "实际签收时点": row.get("实际签收时点"),
+                    "录入序号": row.get("录入序号"),
+                    "签章编号": row.get("签章编号"),
+                    "开箱异常": row.get("开箱异常"),
+                    "异常经办人": row.get("异常经办人"),
+                    "status": row.get("status"),
+                    "abnormal": row.get("abnormal"),
+                    "备注说明": row.get("备注说明"),
+                }
+                for row in entry_order
+            ],
+            "entry_order": [row.get("归还号") for row in entry_order],
+            "event_order": [row.get("归还号") for row in event_order],
+            "order_conflict": [row.get("归还号") for row in entry_order]
+            != [row.get("归还号") for row in event_order],
+            "external_seal": None if external is None else {
+                "归还号": external.get("归还号"),
+                "签章编号": external.get("签章编号"),
+                "实际签收人": external.get("实际签收人"),
+                "实际签收时点": external.get("实际签收时点"),
+            },
+            "warehouse_receipt": None if warehouse is None else {
+                "归还号": warehouse.get("归还号"),
+                "签章编号": warehouse.get("签章编号"),
+                "实际签收人": warehouse.get("实际签收人"),
+                "实际签收时点": warehouse.get("实际签收时点"),
+                "开箱异常": warehouse.get("开箱异常"),
+                "异常经办人": warehouse.get("异常经办人"),
+            },
+        })
+
+    return {
+        "keyword": keyword or "",
+        "total": len(traces),
+        "traces": traces,
+    }
+
+
+# ── 统计数据队列（各模块可读取其他模块的业务对象）─────────────────
 
 def cross_snapshot() -> dict[str, Any]:
     """供前端仪表板使用的全局跨模块快照。"""

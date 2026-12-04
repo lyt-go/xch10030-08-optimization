@@ -74,8 +74,14 @@
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
         <label v-for="field in meta.fields" :key="field" class="create-field">
-          <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <span>{{ field }}<em v-if="autoFields.includes(field)" class="auto-hint">（系统自动生成）</em></span>
+          <input
+            v-model="createValues[field]"
+            :data-testid="`create-${field}`"
+            :required="requiredFields.includes(field)"
+            :disabled="autoFields.includes(field)"
+            :placeholder="autoFields.includes(field) ? '登记后由系统接续生成' : ''"
+          />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -115,13 +121,19 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const requiredFields = meta.formRequiredFields ?? meta.fields.slice(0, 3)
+const autoFields = meta.autoFields ?? []
+function countByStatus(status: string | null | undefined): number {
+  if (!status) {
+    const fallback = meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1]
+    return rows.value.filter((row) => row.status === fallback).length
+  }
+  return rows.value.filter((row) => row.status === status).length
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
-  },
+  { label: meta.metrics[1], value: countByStatus(meta.statStatuses?.[0] ?? meta.statuses[1]) },
+  { label: meta.metrics[2], value: countByStatus(meta.statStatuses?.[1] ?? null) },
 ])
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
@@ -154,7 +166,11 @@ async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
   try {
-    const result = await createEntry(meta.key, createValues.value)
+    // 自动字段由后端流转生成，登记时不上送，避免与领域状态不一致
+    const values = Object.fromEntries(
+      Object.entries(createValues.value).filter(([field]) => !autoFields.includes(field)),
+    )
+    const result = await createEntry(meta.key, values)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
     await reload()
@@ -167,8 +183,18 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  let remark: string | undefined
+  if (meta.promptAction && action === meta.promptAction) {
+    const input = window.prompt('请输入具体经办人姓名（开箱异常未指定经办人时，藏品不可再借、外借不可结清）')
+    if (input === null) return
+    remark = input.trim()
+    if (!remark) {
+      errorMessage.value = '未填写经办人，动作未提交'
+      return
+    }
+  }
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, remark)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
